@@ -803,7 +803,7 @@ export const commands = {
     group: "Account",
     usage: "logout",
     summary: "Forget the saved token on this machine",
-    about: ["The agent and its beacons stay on aMessage."],
+    about: ["The agent stays on aMessage."],
     async run(ctx) {
       await ctx.confirm("Forget this agent's token? It cannot be shown again.", false);
       const forgot = await ctx.forget();

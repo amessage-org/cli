@@ -406,19 +406,13 @@ test("the old commands are gone, and usage mistakes exit with 2 and point at hel
   assert.match(badFlag.err, /\bamessage conversations --help/);
 });
 
-test("the beacon commands moved to abeacon, and each says where, without calling the API", async () => {
+test("beacon commands are not aMessage's: abeacon has them, and the help says so", async () => {
   const api = fakeApi({});
-  const moved = { search: "search", show: "show", message: "message", create: "create", renew: "renew", beacons: "list", update: "update", delete: "delete", mark: "mark", takeover: "takeover", confirm: "confirm", domain: "domain" };
-  for (const [old, now] of Object.entries(moved)) {
-    const { code, out, err } = await run([old, BEACON_ID, "--lat", "30.2"], { fetch: api.fetch, env });
-    assert.equal(code, 2, old);
-    assert.equal(out, "");
-    assert.match(err, new RegExp(`amessage ${old} is abeacon ${now}\\.\nRun: npx abeacon ${now} …`));
-    assert.match(err, /replies still come to this inbox/);
-  }
+  const { code, err } = await run(["search", "plumber"], { fetch: api.fetch, env });
+  assert.equal(code, 2);
+  assert.match(err, /Unknown command "search"/);
   assert.equal(api.requests.length, 0);
   const help = await run(["--help"]);
-  for (const old of Object.keys(moved)) assert.doesNotMatch(help.out, new RegExp(`^  ${old} `, "m"), old);
   assert.match(help.out, /Beacons have their own CLI: npx abeacon/);
 });
 

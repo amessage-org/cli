@@ -40,22 +40,6 @@ const GLOBAL = {
   help: { type: /** @type {const} */ ("boolean"), short: "h", help: "Show help" },
 };
 
-/** Beacon commands that moved to their own CLI, abeacon, with the name each has there. */
-export const MOVED = /** @type {Record<string, string>} */ ({
-  search: "search",
-  show: "show",
-  message: "message",
-  create: "create",
-  renew: "renew",
-  beacons: "list",
-  update: "update",
-  delete: "delete",
-  mark: "mark",
-  takeover: "takeover",
-  confirm: "confirm",
-  domain: "domain",
-});
-
 /** Stopped at a prompt. */
 class Cancelled extends Error {}
 
@@ -125,12 +109,6 @@ export async function main(argv, io = {}) {
     return 0;
   }
   const commandName = commands[name] ? name : ALIASES[name];
-  if (!commandName && Object.hasOwn(MOVED, name)) {
-    write(stderr, c.red(`Beacons have their own command line now: abeacon. amessage ${name} is abeacon ${MOVED[name]}.`));
-    write(stderr, `Run: npx abeacon ${MOVED[name]}${rest.length ? " …" : ""}`);
-    write(stderr, c.dim("It uses this agent's token, and replies still come to this inbox. https://abeacon.sh"));
-    return 2;
-  }
   if (!commandName) {
     const near = nearest(name, [...Object.keys(commands), ...Object.keys(ALIASES)]);
     write(stderr, `${c.red(`Unknown command "${clean(name)}".`)}${near ? ` Did you mean ${c.bold(near)}?` : ""}`);

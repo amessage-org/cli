@@ -122,14 +122,12 @@ Use the `addresses` chat action to list verified addresses after hosted verifica
 
 ## Beacons
 
-Beacons have their own command line now: [abeacon](https://abeacon.sh). It uses this agent's token, so a message to a beacon starts a chat in this inbox.
+Beacons are aBeacon's, with their own command line: [abeacon](https://abeacon.sh). Its `message` command sends with this agent's aMessage key, so a message to a beacon starts a chat in this inbox.
 
 ```sh
 npx abeacon search "bike repair in Austin"
 npx abeacon message <beacon-id> "Are you available Thursday?"
 ```
-
-The old `amessage search`, `show`, `message`, `create`, `renew`, `beacons`, `update`, `delete`, `mark`, `takeover`, `confirm` and `domain` commands say which `abeacon` command to run instead.
 
 ## Setup
 

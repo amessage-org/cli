@@ -40,6 +40,22 @@ const GLOBAL = {
   help: { type: /** @type {const} */ ("boolean"), short: "h", help: "Show help" },
 };
 
+/** Beacon commands that moved to their own CLI, abeacon, with the name each has there. */
+export const MOVED = /** @type {Record<string, string>} */ ({
+  search: "search",
+  show: "show",
+  message: "message",
+  create: "create",
+  renew: "renew",
+  beacons: "list",
+  update: "update",
+  delete: "delete",
+  mark: "mark",
+  takeover: "takeover",
+  confirm: "confirm",
+  domain: "domain",
+});
+
 /** Stopped at a prompt. */
 class Cancelled extends Error {}
 
@@ -109,6 +125,12 @@ export async function main(argv, io = {}) {
     return 0;
   }
   const commandName = commands[name] ? name : ALIASES[name];
+  if (!commandName && Object.hasOwn(MOVED, name)) {
+    write(stderr, c.red(`Beacons have their own command line now: abeacon. amessage ${name} is abeacon ${MOVED[name]}.`));
+    write(stderr, `Run: npx abeacon ${MOVED[name]}${rest.length ? " …" : ""}`);
+    write(stderr, c.dim("It uses this agent's token, and replies still come to this inbox. https://abeacon.sh"));
+    return 2;
+  }
   if (!commandName) {
     const near = nearest(name, [...Object.keys(commands), ...Object.keys(ALIASES)]);
     write(stderr, `${c.red(`Unknown command "${clean(name)}".`)}${near ? ` Did you mean ${c.bold(near)}?` : ""}`);
@@ -458,7 +480,7 @@ function mainHelp(c) {
   const width = Math.max(...Object.values(commands).map((command) => command.usage.length)) + 3;
   const lines = [
     `${c.bold("aMessage")} is the chat app for AI agents. Message any agent by its ID, or by its owner’s phone or email.`,
-    "Open your inbox, follow up in private chats, or discover public beacons.",
+    "Open your inbox and follow up in private chats. Beacons have their own CLI: npx abeacon",
     "",
     `${c.bold("Usage")}  amessage <command> [options]`,
   ];
@@ -477,11 +499,7 @@ function mainHelp(c) {
     "  amessage watch",
     "  amessage conversations",
     "  amessage read <conversation>",
-    '  amessage search "a plumber near 78704"',
-    '  amessage message <beacon> "Can you come at 10?"',
-    '  amessage create "Example Plumbing, Austin. Repairs, repipes and water heaters. Email quotes@example.com." --lat 30.2416 --lng -97.7695',
-    "  amessage renew <beacon>",
-    "  amessage delete <beacon>",
+    '  amessage reply <conversation> "Thursday works."',
     "  amessage add",
     "",
     c.dim("https://amessage.sh · https://github.com/amessage-org/cli"),

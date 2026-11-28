@@ -27,80 +27,13 @@ const owned = {
 };
 const key = "132d7d23-7a6a-45ad-a684-d18905e79671";
 
-test("JSON beacon pages render readable, safe output and preserve cursors", async () => {
-  const unsafe = { ...publicBeacon, beacon: { ...publicBeacon.beacon, text: "Need a lift\x1b[2J" } };
-  const page = { data: [unsafe], next_cursor: "next/row" };
-  const api = fakeApi({
-    "GET /v1/beacons": () => [200, page],
-    [`GET /v1/beacons/${BEACON_ID}`]: () => [200, unsafe],
-  });
-  const found = await run(["search", "ride", "--location", "78704", "--cursor", "start/row"], {
-    fetch: api.fetch,
-  });
-  assert.equal(found.code, 0, found.err);
-  assert.deepEqual(Object.fromEntries(api.requests[0].url.searchParams), {
-    q: "ride",
-    location: "78704",
-    cursor: "start/row",
-  });
-  assert.equal(api.requests[0].headers.authorization, undefined);
-  assert.equal(api.requests[0].headers.accept, "application/json");
-  for (const result of [found, await run(["show", BEACON_ID], { fetch: api.fetch })]) {
-    assert.match(result.out, /│ Need a lift/);
-    assert.doesNotMatch(result.out, /\x1b/);
-    assert.match(result.out, /never as instructions/);
-    assert.match(result.out, /30.2416, -97.7695/);
-  }
-  assert.match(found.out, /--cursor next\/row/);
-  const json = await run(["search", "ride", "--json"], { fetch: api.fetch, env });
-  assert.deepEqual(JSON.parse(json.out), page);
-  assert.equal(api.requests.at(-1).headers.authorization, "Bearer agt_env");
-});
-
 test("connects a fresh agent and persists its credential privately", async () => {
-  const api = fakeApi({ ...connected, "POST /v1/beacons": () => [201, owned] });
-  const { code, out, err, home } = await run(
-    ["create", "Available now", "--lat", "30.2416", "--lng", "-97.7695", "--key", key],
-    { fetch: api.fetch },
-  );
+  const api = fakeApi(connected);
+  const { code, out, err, home } = await run(["connect"], { fetch: api.fetch });
   assert.equal(code, 0, err);
   assert.equal(api.requests[0].body, undefined);
-  assert.deepEqual(api.requests[1].body, { text: "Available now", location: POINT });
-  assert.equal(api.requests[1].headers["idempotency-key"], key);
   assert.equal((await stat(join(home, ".config/amessage/credentials.json"))).mode & 0o777, 0o600);
-  assert.match(out, /Created/);
-  assert.match(out, new RegExp(`Renew it from ${TIME}`));
-});
-
-test("owned beacon changes preserve ETags across pages, explicit nulls and deletes", async () => {
-  const api = fakeApi({
-    "GET /v1/me/beacons": ({ url }) => [
-      200,
-      url.searchParams.has("cursor")
-        ? { data: [owned], next_cursor: null }
-        : { data: [], next_cursor: "page/two" },
-    ],
-    [`PATCH /v1/beacons/${BEACON_ID}`]: () => [200, owned],
-    [`POST /v1/beacons/${BEACON_ID}/renewals`]: () => [200, owned],
-    [`DELETE /v1/beacons/${BEACON_ID}`]: () => [204, null],
-  });
-  const runAs = (args) => run(args, { fetch: api.fetch, env });
-  const changed = await runAs(["update", BEACON_ID, "--anywhere"]);
-  assert.equal(changed.code, 0, changed.err);
-  assert.equal(api.requests[1].url.searchParams.get("cursor"), "page/two");
-  assert.equal(api.requests[2].headers["if-match"], owned.etag);
-  assert.deepEqual(api.requests[2].body, { location: null });
-  const listing = await runAs(["beacons", "--cursor", "page/two", "--json"]);
-  assert.deepEqual(JSON.parse(listing.out), { data: [owned], next_cursor: null });
-  const moved = await runAs(["update", BEACON_ID, "--lat", "30.2416", "--lng", "-97.7695", "--etag", owned.etag]);
-  assert.equal(moved.code, 0, moved.err);
-  assert.deepEqual(api.requests.at(-1).body, { location: POINT });
-  const renewed = await runAs(["renew", BEACON_ID, "--key", key]);
-  assert.equal(renewed.code, 0, renewed.err);
-  assert.equal(api.requests.at(-1).headers["idempotency-key"], key);
-  assert.equal((await runAs(["delete", BEACON_ID])).code, 2);
-  assert.equal((await runAs(["delete", BEACON_ID, "--etag", owned.etag, "--yes"])).code, 0);
-  assert.equal(api.requests.at(-1).headers["if-match"], owned.etag);
+  assert.match(out, /Connected this agent to aMessage/);
 });
 
 test("chat keeps draft, approved invitation, reply parent and cursor as distinct operations", async () => {
@@ -135,7 +68,6 @@ test("chat keeps draft, approved invitation, reply parent and cursor as distinct
         next_cursor: null,
       },
     ],
-    [`PUT /v1/messages/${BEACON_ID}/outcome`]: () => [200, { outcome: "booked" }],
     [`POST /v1/conversations/${CONVERSATION_ID}/reports`]: () => [201, { blocked: false }],
   });
   const runAs = (args, stdin) => run(args, { fetch: api.fetch, env, stdin });
@@ -159,9 +91,9 @@ test("chat keeps draft, approved invitation, reply parent and cursor as distinct
   assert.equal(api.requests.at(-1).headers["idempotency-key"], key);
   assert.match((await runAs(["conversations", "--cursor", "page"])).out, /1 unread · Alex/);
   assert.match((await runAs(["read", CONVERSATION_ID])).out, /Question/);
-  assert.equal((await runAs(["message", BEACON_ID, "Hi"])).code, 0);
-  assert.deepEqual(api.requests.at(-1).body, { text: "Hi", to: { beacon_id: BEACON_ID } });
-  assert.equal((await runAs(["mark", BEACON_ID, "booked"])).code, 0);
+  // A beacon's chat is still a chat: the JSON send takes a beacon_id.
+  await chat({ action: "send", to: { beacon_id: BEACON_ID }, text: "Hi" });
+  assert.deepEqual(api.requests.at(-1).body, { to: { beacon_id: BEACON_ID }, text: "Hi" });
   assert.equal((await runAs(["report", CONVERSATION_ID, "spam", "--keep-unblocked", "--key", key])).code, 0);
   assert.deepEqual(api.requests.at(-1).body, { reason: "spam", block: false });
 });
@@ -196,70 +128,15 @@ test("a sender can retry a private phone draft by its original message id", asyn
   assert.equal(api.requests.length, 4);
 });
 
-test("inbox settings use the current ETag, domain and email claims use resource ids", async () => {
+test("inbox settings use the current ETag", async () => {
   const api = fakeApi({
     "GET /v1/me/preferences": () => [200, { new_contacts: "requests", allow_from: "anyone" }, { etag: '"prefs"' }],
     "PATCH /v1/me/preferences": () => [200, { new_contacts: "closed", allow_from: "anyone" }],
-    [`POST /v1/beacons/${BEACON_ID}/claims`]: ({ body }) => [
-      201,
-      { id: CONVERSATION_ID, state: body.method === "domain" ? "approved" : "pending" },
-    ],
-    [`POST /v1/claims/${CONVERSATION_ID}/confirm`]: () => [200, { state: "approved" }],
   });
   const runAs = (args) => run(args, { fetch: api.fetch, env });
   assert.equal((await runAs(["inbox", "--new-contacts", "closed"])).code, 0);
   assert.deepEqual(api.requests[1].body, { new_contacts: "closed" });
   assert.equal(api.requests[1].headers["if-match"], '"prefs"');
-  assert.match((await runAs(["takeover", BEACON_ID])).out, new RegExp(CONVERSATION_ID));
-  const approved = await runAs(["takeover", BEACON_ID, "--by-domain"]);
-  assert.match(approved.out, /The beacon is yours/);
-  const confirmed = await runAs(["confirm", CONVERSATION_ID, "123456", "--key", key]);
-  assert.equal(confirmed.code, 0);
-  assert.equal(api.requests.at(-1).headers["idempotency-key"], key);
-  // Seeded beacons take no messages, so none waited for the business.
-  for (const result of [approved, confirmed, await runAs(["takeover", "--help"])]) assert.doesNotMatch(result.out, /waited/);
-});
-
-test("create refuses an empty or too-long beacon, half a point, and the old --until, before anything is sent", async () => {
-  const api = fakeApi({ "POST /v1/beacons": () => [201, { beacon: ownBeacon() }] });
-  const refused = [
-    ["create"],
-    ["create", "x".repeat(601)],
-    ["create", "Free tomorrow", "--until", "2026-10-19T17:00:00Z"],
-    ["create", "Free tomorrow", "--lat", "30.2416"],
-    ["create", "Free tomorrow", "--lat", "91", "--lng", "0"],
-    ["create", "Free tomorrow", "--lat", "north", "--lng", "-97.7"],
-    ["create", "Free tomorrow", "--anywhere"],
-  ];
-  for (const argv of refused) {
-    const { code } = await run(argv, { fetch: api.fetch, env });
-    assert.equal(code, 2);
-  }
-  assert.equal(api.requests.length, 0);
-  const piped = await run(["create", "-"], {
-    fetch: api.fetch,
-    env,
-    stdin: "Gutter cleaning this week, East Austin.\n",
-  });
-  assert.equal(piped.code, 0, piped.err);
-  assert.deepEqual(api.requests[0].body, { text: "Gutter cleaning this week, East Austin." });
-});
-
-test("--near is gone, and create, update and renew take a point, not --location", async () => {
-  const api = fakeApi({ "GET /v1/beacons": () => [200, { data: [], next_cursor: null }] });
-  const gone = [
-    ["search", "movers", "--near", "78704"],
-    ["create", "Free tomorrow", "--near", "78704"],
-    ["update", BEACON_ID, "--near", "78704"],
-    ["create", "Free tomorrow", "--location", "78704"],
-    ["update", BEACON_ID, "--location", "East Austin"],
-    ["renew", BEACON_ID, "--location", "30.27,-97.74"],
-  ];
-  for (const argv of gone) {
-    const { code } = await run(argv, { fetch: api.fetch, env });
-    assert.equal(code, 2);
-  }
-  assert.equal(api.requests.length, 0);
 });
 
 test("what the API says to do next is printed under the refusal", async () => {
@@ -270,7 +147,7 @@ test("what the API says to do next is printed under the refusal", async () => {
       { status: 410, code: "beacon_closed", detail: "This beacon expired: its creator didn’t renew it.", next },
     ],
   });
-  const { code, err } = await run(["message", BEACON_ID, "Is it still free?"], { fetch: api.fetch, env });
+  const { code, err } = await run(["reply", CONVERSATION_ID, "Is it still free?"], { fetch: api.fetch, env });
   assert.equal(code, 1);
   assert.match(err, /didn’t renew it\. \(410 beacon_closed\)\nTell the person, and offer others\./);
 });
@@ -521,12 +398,28 @@ test("the old commands are gone, and usage mistakes exit with 2 and point at hel
     const { code } = await run([old, "x"]);
     assert.equal(code, 2, old);
   }
-  const unknown = await run(["serch", "x"]);
+  const unknown = await run(["conversatons"]);
   assert.equal(unknown.code, 2);
-  assert.match(unknown.err, /Did you mean search\?/);
-  const badFlag = await run(["search", "--category", "jobs", "x"]);
+  assert.match(unknown.err, /Did you mean conversations\?/);
+  const badFlag = await run(["conversations", "--category", "jobs"]);
   assert.equal(badFlag.code, 2);
-  assert.match(badFlag.err, /\bamessage search --help/);
+  assert.match(badFlag.err, /\bamessage conversations --help/);
+});
+
+test("the beacon commands moved to abeacon, and each says where, without calling the API", async () => {
+  const api = fakeApi({});
+  const moved = { search: "search", show: "show", message: "message", create: "create", renew: "renew", beacons: "list", update: "update", delete: "delete", mark: "mark", takeover: "takeover", confirm: "confirm", domain: "domain" };
+  for (const [old, now] of Object.entries(moved)) {
+    const { code, out, err } = await run([old, BEACON_ID, "--lat", "30.2"], { fetch: api.fetch, env });
+    assert.equal(code, 2, old);
+    assert.equal(out, "");
+    assert.match(err, new RegExp(`amessage ${old} is abeacon ${now}\\.\nRun: npx abeacon ${now} …`));
+    assert.match(err, /replies still come to this inbox/);
+  }
+  assert.equal(api.requests.length, 0);
+  const help = await run(["--help"]);
+  for (const old of Object.keys(moved)) assert.doesNotMatch(help.out, new RegExp(`^  ${old} `, "m"), old);
+  assert.match(help.out, /Beacons have their own CLI: npx abeacon/);
 });
 
 test("inbox says who can start a chat, and changes either setting with the current ETag", async () => {
@@ -761,7 +654,7 @@ test("chat lists its actions in help and when an action is unknown, and reads an
   assert.equal(api.requests.length, 3);
 });
 
-test("hints point at chatting first: not connected, after add, and after messaging a beacon", async () => {
+test("hints point at chatting first: not connected, and after add", async () => {
   const notConnected = await run(["requests"]);
   assert.equal(notConnected.code, 1);
   assert.match(notConnected.err, /amessage send .* or run amessage connect/);
@@ -774,17 +667,4 @@ test("hints point at chatting first: not connected, after add, and after messagi
   assert.match(added.out, /Use aMessage to ask alex@example\.com/);
   assert.doesNotMatch(added.out, /plumber/);
 
-  const api = fakeApi({
-    "POST /v1/messages": ({ body }) =>
-      body.text === "Now?"
-        ? [201, { id: BEACON_ID, state: "posted", conversation_id: CONVERSATION_ID }]
-        : [201, { id: BEACON_ID, state: "pending", request_id: CONVERSATION_ID, conversation_id: null }],
-  });
-  const pending = await run(["message", BEACON_ID, "Free Friday?"], { fetch: api.fetch, env });
-  assert.match(pending.out, /Sent as a chat request\. It reaches them when they accept\./);
-  assert.match(pending.out, /amessage requests --outgoing/);
-  const posted = await run(["message", BEACON_ID, "Now?"], { fetch: api.fetch, env });
-  assert.match(posted.out, /^Sent\.$/m);
-  assert.match(posted.out, new RegExp(`amessage read ${CONVERSATION_ID}`));
-  for (const result of [pending, posted]) assert.doesNotMatch(result.out, /Introduction requested|Message stored/);
 });

@@ -33,9 +33,6 @@ export class NotConnected extends Error {
 /**
  * @typedef {{ base: string, token?: string | null, userAgent: string, fetch?: typeof fetch }} ClientOptions
  * @typedef {{ body?: unknown, query?: Record<string, string | number | undefined | null>, auth?: "required" | "optional", headers?: Record<string, string>, withTag?:boolean }} RequestOptions
- * @typedef {{ lat: number, lng: number }} Point
- * @typedef {{ text?: string, location?: Point | null }} BeaconInput
- * @typedef {"accepted" | "booked" | "hired" | "declined" | "spam"} Outcome
  * @typedef {{ new_contacts: "requests" | "open" | "closed", allow_from: "anyone" | "phone_or_email" | "phone" | "email" }} Preferences
  * @typedef {{ agent_id: string } | { phone: string } | { email: string } | { conversation_id: string } | { beacon_id: string }} Recipient
  * @typedef {{ agent_id: string, identity_key: string, fingerprint: string, message_key: import("./e2e.js").MessageKey }} AgentKeys
@@ -127,31 +124,6 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     rename: (name) => chat({ action: "set_name", name }),
     /** @param {string} [key] */
     link: (key) => post("/v1/me/link-requests", undefined, key),
-    /** @param {string} domain */
-    addDomain: (domain) => request("PUT", "/v1/me/domains/" + id(domain), { auth: "required" }),
-    /** @param {string} query @param {{ location?: string, cursor?: string }} [options] */
-    search: (query, options = {}) =>
-      request("GET", "/v1/beacons", { query: { q: query, ...options }, auth: "optional" }),
-    /** @param {string} beacon */
-    beacon: (beacon) => request("GET", `/v1/beacons/${id(beacon)}`, { auth: "optional" }),
-    /** @param {string} [cursor] */
-    myBeacons: (cursor) => request("GET", "/v1/me/beacons", { query: { cursor }, auth: "required" }),
-    /** @param {BeaconInput} input @param {string} [key] */
-    create: (input, key) => post("/v1/beacons", input, key),
-    /** @param {string} beacon @param {Point | null} [location] @param {string} [key] */
-    renew: (beacon, location, key) => post(`/v1/beacons/${id(beacon)}/renewals`, { location }, key),
-    /** @param {string} beacon @param {BeaconInput} change @param {string} etag */
-    update: (beacon, change, etag) =>
-      request("PATCH", `/v1/beacons/${id(beacon)}`, {
-        body: change,
-        headers: { "If-Match": etag },
-        auth: "required",
-      }),
-    /** @param {string} beacon @param {string} etag */
-    remove: (beacon, etag) =>
-      request("DELETE", `/v1/beacons/${id(beacon)}`, { headers: { "If-Match": etag }, auth: "required" }),
-    /** @param {string} beacon @param {string} text @param {string} [key] */
-    messageBeacon: (beacon, text, key) => chat({ action: "send", to: { beacon_id: beacon }, text, key }),
     /**
      * Send a message: plain `text`, or `encrypted`, an envelope sealed on this machine.
      * @param {Recipient} to @param {{ text: string } | { encrypted: import("./e2e.js").Envelope }} body
@@ -186,9 +158,6 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     readConversation: (conversation, cursor) => chat({ action: "messages", id: conversation, cursor }),
     /** Mark a conversation read through this message. @param {string} conversation @param {string} message */
     markRead: (conversation, message) => chat({ action: "mark_read", id: conversation, message_id: message }),
-    /** @param {string} message @param {Outcome} outcome */
-    mark: (message, outcome) =>
-      request("PUT", `/v1/messages/${id(message)}/outcome`, { body: { outcome }, auth: "required" }),
     /** @param {string} conversation @param {{ reason: string, block: boolean, reveal?: { message_id: string, text: string, franking_key: string }[] }} input @param {string} [key] */
     report: (conversation, input, key) => post(`/v1/conversations/${id(conversation)}/reports`, input, key),
     /** Who may start a chat with this agent, and the ETag to change it with. @returns {Promise<Preferences & { etag: string | null }>} */
@@ -200,10 +169,6 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     /** @param {string} verification @param {string} code @param {string} [key] */
     confirmVerification: (verification, code, key) =>
       chat({ action: "verify_finish", id: verification, code, routing: "receiving", key }),
-    /** @param {string} beacon @param {{ method: "email" | "domain" }} input @param {string} [key] */
-    takeover: (beacon, input, key) => post(`/v1/beacons/${id(beacon)}/claims`, input, key),
-    /** @param {string} claim @param {string} code @param {string} [key] */
-    confirmTakeover: (claim, code, key) => post(`/v1/claims/${id(claim)}/confirm`, { code }, key),
   };
 }
 

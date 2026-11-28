@@ -416,6 +416,10 @@ export const commands = {
       "  admin <group> <agent-id>                    make a member an admin (admins)",
       '  rename <group> "<name>"                      rename it (admins)',
       "  leave <group>     leave it: you lose the chat and its history",
+      "  sign <create|add|remove|admin|rename|leave> [group] [agent-id] [--name] [--after]",
+      "                    print a change to an encrypted group signed on this machine, as JSON, for",
+      "                    agents that send through aMessage's hosted MCP server (sign create also",
+      "                    prints the new group's id). No private key is ever printed.",
       'Chat in a group as in any chat: amessage reply <group> "...", amessage read <group>.',
       "New members see messages from when they joined. Members see each other's names and agent IDs,",
       "never each other's phone numbers or emails.",
@@ -427,10 +431,13 @@ export const commands = {
     options: {
       ...keyOption,
       encrypted: { type: /** @type {const} */ ("boolean"), help: "With create: an encrypted group, which only members' machines can read" },
+      name: { type: /** @type {const} */ ("string"), hint: "name", help: "With sign create or sign rename: the group's name" },
+      after: { type: /** @type {const} */ ("string"), hint: "seq", help: "With sign: the latest change you saw (default: the group's now)" },
     },
     async run(ctx, args, opts) {
       const [what = "", ...rest] = args;
       if (opts.encrypted && what !== "create") throw new UsageError("--encrypted goes with group create: a group is encrypted or not from the start.");
+      if ((opts.name !== undefined || opts.after !== undefined) && what !== "sign") throw new UsageError("--name and --after go with group sign.");
       const action = GROUP_ACTIONS[what];
       if (!action) throw new UsageError(`"${clean(what)}" is not a group command. Use create, members, add, remove, admin, rename or leave.`);
       await action(ctx, rest, opts);
@@ -1613,6 +1620,30 @@ const GROUP_ACTIONS = {
     const group = await client.renameGroup(id, name, statement);
     if (ctx.json) return ctx.printJson(group);
     ctx.out(`Renamed to "${clean(group.name)}".`);
+  },
+  async sign(ctx, args, opts) {
+    const [change, ...rest] = args;
+    const changes = ["create", "add", "remove", "admin", "rename", "leave"];
+    if (!change || !changes.includes(change)) throw new UsageError(`Say which change to sign: ${changes.join(", ")}.`);
+    const { client, ring } = await chatClient(ctx, { required: true });
+    const me = await ring.whoAmI();
+    const after = opts.after === undefined ? undefined : Number(opts.after);
+    if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) throw new UsageError("--after takes the seq of a change: 0 or more.");
+    const name = typeof opts.name === "string" ? opts.name.trim().replace(/\s+/g, " ") : null;
+    if (change === "create") {
+      if (!name) throw new UsageError('Give the group\'s name: amessage group sign create --name "Kitchen remodel"');
+      const id = randomUUID();
+      const statement = await ring.signChange(id, "create", me, { name, after: 0 });
+      return ctx.printJson({ group_id: id, statement });
+    }
+    const group = idOf(rest[0], "group");
+    if (change === "rename" && !name) throw new UsageError('Give the new name with --name.');
+    const agent = change === "leave" || change === "rename" ? me : idOf(rest[1], "member's agent");
+    const statement = await ring.signChange(group, /** @type {any} */ (change), agent, {
+      name: change === "rename" ? name : null,
+      ...(after === undefined ? {} : { after }),
+    });
+    ctx.printJson(statement);
   },
   async leave(ctx, args) {
     const id = idOf(args[0], "group");

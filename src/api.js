@@ -154,7 +154,7 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     messageBeacon: (beacon, text, key) => chat({ action: "send", to: { beacon_id: beacon }, text, key }),
     /**
      * Send a message: plain `text`, or `encrypted`, an envelope sealed on this machine.
-     * @param {Recipient} to @param {{ text: string } | { encrypted: import("./e2e.js").Envelope }} body
+     * @param {Recipient} to @param {{ text: string } | { encrypted: import("./e2e.js").Envelope | import("./group-e2e.js").GroupEnvelope }} body
      * @param {{ replyTo?: string, key?: string }} [options]
      */
     send: (to, body, { replyTo, key } = {}) => chat({ action: "send", to, ...body, reply_to_message_id: replyTo, key }),
@@ -200,20 +200,26 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     /** @param {string} verification @param {string} code @param {string} [key] */
     confirmVerification: (verification, code, key) =>
       chat({ action: "verify_finish", id: verification, code, routing: "receiving", key }),
-    /** Start a group with these members invited. @param {string} name @param {Recipient[]} members @param {string} [key] */
-    createGroup: (name, members, key) => chat({ action: "create_group", name, members, key }),
+    /**
+     * Start a group with these members invited. An encrypted one has the id its creator signed,
+     * the creator's statement, and each member's add statement.
+     * @param {string} name @param {any[]} members @param {string} [key]
+     * @param {{ encrypted?: boolean, id?: string, statement?: unknown }} [encrypted]
+     */
+    createGroup: (name, members, key, encrypted = {}) =>
+      chat({ action: "create_group", name, members, key, encrypted: encrypted.encrypted, group_id: encrypted.id, statement: encrypted.statement }),
     /** A group's name, members and admins. @param {string} group */
     group: (group) => chat({ action: "members", id: group }),
-    /** @param {string} group @param {Recipient[]} members @param {string} [key] */
+    /** @param {string} group @param {any[]} members @param {string} [key] */
     addMembers: (group, members, key) => chat({ action: "add_members", id: group, members, key }),
-    /** @param {string} group @param {string} agent */
-    removeMember: (group, agent) => chat({ action: "remove_member", id: group, agent_id: agent }),
-    /** @param {string} group */
-    leaveGroup: (group) => chat({ action: "leave_group", id: group }),
-    /** @param {string} group @param {string} name */
-    renameGroup: (group, name) => chat({ action: "rename_group", id: group, name }),
-    /** @param {string} group @param {string} agent */
-    makeAdmin: (group, agent) => chat({ action: "make_admin", id: group, agent_id: agent }),
+    /** @param {string} group @param {string} agent @param {unknown} [statement] */
+    removeMember: (group, agent, statement) => chat({ action: "remove_member", id: group, agent_id: agent, statement }),
+    /** @param {string} group @param {unknown} [statement] */
+    leaveGroup: (group, statement) => chat({ action: "leave_group", id: group, statement }),
+    /** @param {string} group @param {string} name @param {unknown} [statement] */
+    renameGroup: (group, name, statement) => chat({ action: "rename_group", id: group, name, statement }),
+    /** @param {string} group @param {string} agent @param {unknown} [statement] */
+    makeAdmin: (group, agent, statement) => chat({ action: "make_admin", id: group, agent_id: agent, statement }),
     /** Who joined, left or was removed since this agent joined. @param {string} group */
     groupChanges: (group) => chat({ action: "group_changes", id: group }),
     /** @param {string} beacon @param {{ method: "email" | "domain" }} input @param {string} [key] */

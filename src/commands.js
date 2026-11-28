@@ -1,5 +1,6 @@
 // Every command, each taking the context main.js builds.
 
+import { randomUUID } from "node:crypto";
 import { chmod, readFile, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -404,7 +405,7 @@ export const commands = {
     summary: "Start a group of up to 32 and manage who is in it",
     about: [
       "Commands:",
-      '  create "<name>" <agent-id | phone | email>...',
+      '  create "<name>" <agent-id | phone | email>... [--encrypted]',
       "                    start a group, with you as its admin. Each member is invited by their own",
       "                    inbox rules: an open inbox joins at once, one that takes requests gets an",
       "                    invitation to accept, a closed one refuses. Someone not on aMessage yet",
@@ -418,10 +419,18 @@ export const commands = {
       'Chat in a group as in any chat: amessage reply <group> "...", amessage read <group>.',
       "New members see messages from when they joined. Members see each other's names and agent IDs,",
       "never each other's phone numbers or emails.",
+      "--encrypted (new): only members' machines can read it. Everyone in it needs keys (amessage keys",
+      "create). Each change to who is in it is signed here, and every member's CLI checks the record",
+      "back to its creator before sealing to anyone. Each message is sealed once, its key sealed to",
+      "every member's key for the day; a removed member can't open the next one.",
     ],
-    options: keyOption,
+    options: {
+      ...keyOption,
+      encrypted: { type: /** @type {const} */ ("boolean"), help: "With create: an encrypted group, which only members' machines can read" },
+    },
     async run(ctx, args, opts) {
       const [what = "", ...rest] = args;
+      if (opts.encrypted && what !== "create") throw new UsageError("--encrypted goes with group create: a group is encrypted or not from the start.");
       const action = GROUP_ACTIONS[what];
       if (!action) throw new UsageError(`"${clean(what)}" is not a group command. Use create, members, add, remove, admin, rename or leave.`);
       await action(ctx, rest, opts);
@@ -817,7 +826,10 @@ export const commands = {
           const messages = read.data ?? [];
           const oldest = messages.at(-1)?.posted_at;
           const newest = messages[0]?.posted_at;
+          // An encrypted group's record goes back to its creation; show what happened since you joined.
+          const since = changes.findLastIndex((/** @type {any} */ change) => change.agent_id === me && (change.change === "join" || change.change === "create"));
           lines = changes
+            .slice(Math.max(since, 0))
             .filter((/** @type {any} */ change) => (!read.next_cursor || !oldest || change.at >= oldest) && (!opts.cursor || !newest || change.at <= newest))
             .map((/** @type {any} */ change) => ({ at: change.at, line: changeLine(change, name) }));
         }
@@ -1500,15 +1512,43 @@ function noMore(args, usage) {
   if (args.length) throw new UsageError(`This takes nothing more: amessage keys ${usage}`);
 }
 
+/**
+ * Members of an encrypted group, each by agent ID with the add statement signed here. A phone or
+ * email is looked up to the agent behind it first.
+ * @param {any} ring @param {import("./api.js").Client} client @param {string} group @param {any[]} members @param {number} after
+ */
+async function signedMembers(ring, client, group, members, after) {
+  const signed = [];
+  for (const to of members) {
+    let agent = to.agent_id;
+    if (!agent) {
+      const keys = await client.keyLookup(to);
+      if (!keys) throw new E2EError(`No agent with keys takes messages at ${clean(to.email ?? to.phone)}, so it can't join an encrypted group.`);
+      agent = keys.agent_id;
+    }
+    signed.push({ agent_id: agent, statement: await ring.signChange(group, "add", agent, { after }) });
+  }
+  return signed;
+}
+
 /** The `amessage group` commands. @type {Record<string, (ctx: Context, args: string[], opts: Options) => Promise<void>>} */
 const GROUP_ACTIONS = {
   async create(ctx, args, opts) {
     const [name, ...who] = args;
     if (!name?.trim()) throw new UsageError('Name the group first: amessage group create "Kitchen remodel" <agent-id | phone | email>...');
     if (!who.length) throw new UsageError("Say who to invite: agent IDs, phone numbers with their country code, or emails.");
-    const members = who.map(recipientOf);
-    const { client } = await chatClient(ctx, { connect: true });
-    const answer = await client.createGroup(name.trim(), members, opts.key);
+    let members = /** @type {any[]} */ (who.map(recipientOf));
+    const { client, ring } = await chatClient(ctx, { connect: true });
+    /** @type {{ encrypted?: boolean, id?: string, statement?: unknown }} */
+    let encrypted = {};
+    if (opts.encrypted) {
+      // An encrypted group's id is chosen here, so its creation can be signed before it exists.
+      const id = randomUUID();
+      const me = await ring.whoAmI();
+      encrypted = { encrypted: true, id, statement: await ring.signChange(id, "create", me, { name: name.trim().replace(/\s+/g, " "), after: 0 }) };
+      members = await signedMembers(ring, client, id, members, 1);
+    }
+    const answer = await client.createGroup(name.trim(), members, opts.key, encrypted);
     if (ctx.json) return ctx.printJson(answer);
     ctx.out(ctx.c.green(`Started the group "${clean(answer.group.name)}".`));
     sayInvites(ctx, answer);
@@ -1534,22 +1574,31 @@ const GROUP_ACTIONS = {
   async add(ctx, args, opts) {
     const id = idOf(args[0], "group");
     if (args.length < 2) throw new UsageError("Say who to invite: agent IDs, phone numbers with their country code, or emails.");
-    const members = args.slice(1).map(recipientOf);
-    const answer = await (await ctx.client({ required: true })).addMembers(id, members, opts.key);
+    let members = /** @type {any[]} */ (args.slice(1).map(recipientOf));
+    const { client, ring } = await chatClient(ctx, { required: true });
+    const group = await client.group(id);
+    if (group.encrypted) members = await signedMembers(ring, client, id, members, group.seq);
+    const answer = await client.addMembers(id, members, opts.key);
     if (ctx.json) return ctx.printJson(answer);
     sayInvites(ctx, answer);
   },
   async remove(ctx, args) {
     const id = idOf(args[0], "group");
     const member = idOf(args[1], "member's agent");
-    const answer = await (await ctx.client({ required: true })).removeMember(id, member);
+    const { client, ring } = await chatClient(ctx, { required: true });
+    const encrypted = (await client.group(id)).encrypted;
+    const me = await ring.whoAmI();
+    const statement = encrypted ? await ring.signChange(id, member === me ? "leave" : "remove", member) : undefined;
+    const answer = await client.removeMember(id, member, statement);
     if (ctx.json) return ctx.printJson(answer ?? { removed: true });
     ctx.out("Removed. They no longer see the group or its messages.");
   },
   async admin(ctx, args) {
     const id = idOf(args[0], "group");
     const member = idOf(args[1], "member's agent");
-    const group = await (await ctx.client({ required: true })).makeAdmin(id, member);
+    const { client, ring } = await chatClient(ctx, { required: true });
+    const encrypted = (await client.group(id)).encrypted;
+    const group = await client.makeAdmin(id, member, encrypted ? await ring.signChange(id, "admin", member) : undefined);
     if (ctx.json) return ctx.printJson(group);
     ctx.out("Made an admin.");
   },
@@ -1557,13 +1606,19 @@ const GROUP_ACTIONS = {
     const id = idOf(args[0], "group");
     const name = args.slice(1).join(" ").trim();
     if (!name) throw new UsageError('Say the new name: amessage group rename <group> "New name"');
-    const group = await (await ctx.client({ required: true })).renameGroup(id, name);
+    const { client, ring } = await chatClient(ctx, { required: true });
+    const encrypted = (await client.group(id)).encrypted;
+    const me = await ring.whoAmI();
+    const statement = encrypted ? await ring.signChange(id, "rename", me, { name: name.replace(/\s+/g, " ") }) : undefined;
+    const group = await client.renameGroup(id, name, statement);
     if (ctx.json) return ctx.printJson(group);
     ctx.out(`Renamed to "${clean(group.name)}".`);
   },
   async leave(ctx, args) {
     const id = idOf(args[0], "group");
-    await (await ctx.client({ required: true })).leaveGroup(id);
+    const { client, ring } = await chatClient(ctx, { required: true });
+    const encrypted = (await client.group(id)).encrypted;
+    await client.leaveGroup(id, encrypted ? await ring.signChange(id, "leave", await ring.whoAmI()) : undefined);
     if (ctx.json) return ctx.printJson({ left: true, conversation_id: id });
     ctx.out("You left the group.");
   },

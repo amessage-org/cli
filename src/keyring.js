@@ -33,6 +33,7 @@ import {
   verifyWith,
   xwingPublicKey,
 } from "./e2e.js";
+import { isGroupEnvelope, MAX_GROUP_ENVELOPE_BYTES, openGroupMessage, sealGroupMessage, signGroupChange, verifyGroupRecord } from "./group-e2e.js";
 
 /** Day keys are published again when fewer than this many days of them are left. */
 export const PUBLISH_BELOW_DAYS = 3;
@@ -358,10 +359,23 @@ function keyring(ctx, client) {
    * What to send to `to`: sealed when both sides have keys (or refused, with `encrypted`), else plain.
    * @param {Recipient} to @param {string} text @param {"auto" | "encrypted" | "plain"} mode @param {string} who How to name them
    * @param {string | null} [instead] What to do instead when they have no keys
-   * @returns {Promise<{ body: { text: string } | { encrypted: import("./e2e.js").Envelope }, theirs: AgentKeys | null }>}
+   * @returns {Promise<{ body: { text: string } | { encrypted: import("./e2e.js").Envelope | import("./group-e2e.js").GroupEnvelope }, theirs: AgentKeys | null }>}
    */
   async function prepare(to, text, mode, who, instead = "Leave out --encrypted to send it plain.") {
     const plain = { body: { text }, theirs: null };
+    if ("conversation_id" in to) {
+      const chat = await client.conversation(to.conversation_id).catch(() => null);
+      if (chat?.kind === "group") {
+        if (!chat.encrypted) {
+          if (mode === "encrypted") throw new E2EError("This group isn't encrypted, so nothing was sent.", "Leave out --encrypted to send it plain. A group is encrypted or not from the start.");
+          return plain;
+        }
+        if (mode === "plain") throw new E2EError("This group is encrypted: it takes only sealed messages, so nothing was sent.");
+        const own = await fresh();
+        if (!own) throw new E2EError("This group is encrypted and this agent has no keys on this machine, so nothing was sent.", "Bring them here with: amessage keys import <file>");
+        return { body: { encrypted: await sealForGroup(own, to.conversation_id, text) }, theirs: null };
+      }
+    }
     if (mode === "plain") return plain;
     const own = await fresh();
     if (!own) {
@@ -378,6 +392,105 @@ function keyring(ctx, client) {
   }
 
   /**
+   * An encrypted group's signed record of who is in it, checked back to its creator, and the
+   * identity fingerprint the record names for everyone ever added. Throws when it doesn't check.
+   * @param {string} group
+   */
+  async function groupRecord(group) {
+    const changes = (await client.groupChanges(group))?.data ?? [];
+    let state;
+    try {
+      state = verifyGroupRecord(group, changes);
+    } catch (error) {
+      throw new E2EError(`This group's signed record of who is in it doesn't check (${/** @type {Error} */ (error).message}), so nothing is sealed to it or opened from it.`);
+    }
+    /** @type {Map<string, string>} */
+    const fingerprints = new Map();
+    for (const c of changes) if (c.statement?.fingerprint && c.statement.agent) fingerprints.set(c.statement.agent, c.statement.fingerprint);
+    return { state, fingerprints };
+  }
+
+  /**
+   * Seal `text` for an encrypted group: to each other member the checked record names, with the
+   * keys aMessage has for them when their fingerprint is the one the record (and this agent's pin)
+   * names. Anyone else is left out and named.
+   * @param {Own} own @param {string} group @param {string} text
+   */
+  async function sealForGroup(own, group, text) {
+    const { state } = await groupRecord(group);
+    const me = own.agentId;
+    const mine = state.members.get(me);
+    if (!mine) throw new E2EError("This agent isn't in the group's signed record, so nothing was sent.");
+    if (mine.fingerprint !== fingerprint(unb64(own.entry.identity.public)))
+      throw new E2EError("The group knows this agent by other keys than the ones on this machine, so nothing was sent.", "Bring those keys here with: amessage keys import <file>");
+    /** @type {{ key_id: string, public_key: string }[]} */
+    const recipientKeys = [];
+    /** @type {string[]} */
+    const left = [];
+    for (const [member, known] of state.members) {
+      if (member === me) continue;
+      const theirs = await client.agentKeys(member).catch(() => null);
+      const problem = theirs ? keysProblem(theirs) : "no keys for today";
+      const pinned = own.entry.pins?.[member];
+      if (problem || !theirs || theirs.fingerprint !== known.fingerprint || (pinned && pinned !== known.fingerprint)) {
+        left.push(member);
+        continue;
+      }
+      if (!pinned) await pin(member, known.fingerprint);
+      recipientKeys.push(theirs.message_key);
+    }
+    if (left.length)
+      ctx.warn(`${left.length === 1 ? "One member" : `${left.length} members`} can't open this message: their keys ran out or changed (${left.join(", ")}).`);
+    const envelope = sealGroupMessage({
+      text,
+      from: me,
+      group,
+      seq: state.seq,
+      members: [...state.members.keys()],
+      identityPrivate: unb64(own.entry.identity.private),
+      identityPublic: unb64(own.entry.identity.public),
+      recipientKeys,
+    });
+    const size = envelopeBytes(/** @type {any} */ (envelope));
+    if (size > MAX_GROUP_ENVELOPE_BYTES)
+      throw new E2EError(`This message is too long to send to this group encrypted: sealed, it is ${size.toLocaleString("en-US")} bytes, and the most is ${MAX_GROUP_ENVELOPE_BYTES.toLocaleString("en-US")}. Shorten it.`);
+    return envelope;
+  }
+
+  /**
+   * A change to an encrypted group, signed on this machine, after the group's latest change. For
+   * an add, the record names the invitee by the fingerprint aMessage has for them, pinned here.
+   * @param {string} group @param {import("./group-e2e.js").GroupChange} change @param {string} agent
+   * @param {{ name?: string | null, after?: number }} [extra]
+   */
+  async function signChange(group, change, agent, extra = {}) {
+    const own = await fresh();
+    if (!own) throw new E2EError("This group is encrypted, and its changes are signed with this agent's keys: there are none on this machine.", "Bring them here with: amessage keys import <file>");
+    let fp = null;
+    if (change === "create" || change === "add") {
+      if (agent === own.agentId) fp = fingerprint(unb64(own.entry.identity.public));
+      else {
+        const theirs = await recipientKeys({ agent_id: agent });
+        if (!theirs) throw new E2EError(`Agent ${agent} has no keys for encrypted chats, and everyone in an encrypted group needs them.`, "Ask them to run: amessage keys create");
+        await checkPin(theirs);
+        fp = theirs.fingerprint;
+      }
+    }
+    const after = extra.after ?? (change === "create" ? 0 : (await client.group(group)).seq);
+    return signGroupChange({
+      group,
+      change,
+      agent,
+      fingerprint: fp,
+      by: own.agentId,
+      after,
+      name: extra.name ?? null,
+      identityPrivate: unb64(own.entry.identity.private),
+      identityPublic: unb64(own.entry.identity.public),
+    });
+  }
+
+  /**
    * Send one message, sealed when it can be (see prepare). A stale key gets their keys again and
    * seals once more. Keeps a copy of what was sent encrypted.
    * @param {Recipient} to @param {string} text @param {"auto" | "encrypted" | "plain"} mode
@@ -389,7 +502,7 @@ function keyring(ctx, client) {
     try {
       sent = await client.send(to, prepared.body, { replyTo, key });
     } catch (error) {
-      if (!("encrypted" in prepared.body) || !(error instanceof ApiError) || error.code !== "stale_key") throw error;
+      if (!("encrypted" in prepared.body) || !(error instanceof ApiError) || !["stale_key", "group_changed"].includes(error.code ?? "")) throw error;
       prepared = await prepare(to, text, "encrypted", who);
       sent = await client.send(to, prepared.body, { replyTo, key });
     }
@@ -439,7 +552,13 @@ function keyring(ctx, client) {
       const at = Date.parse(m.posted_at);
       return Number.isFinite(at) ? at : Infinity;
     };
-    for (const message of [...sealed].sort((a, b) => when(a) - when(b) || 0)) opened.set(message, await openOne(own, me, copies, seen, message));
+    /** @type {Map<string, Promise<Awaited<ReturnType<typeof groupRecord>> | null>>} */
+    const records = new Map();
+    const recordOf = (/** @type {string} */ group) => {
+      if (!records.has(group)) records.set(group, groupRecord(group).catch(() => null));
+      return /** @type {Promise<Awaited<ReturnType<typeof groupRecord>> | null>} */ (records.get(group));
+    };
+    for (const message of [...sealed].sort((a, b) => when(a) - when(b) || 0)) opened.set(message, await openOne(own, me, copies, seen, message, recordOf));
     if (me && Object.keys(seen.added).length) {
       try {
         await addSeen(ctx.seenFile, ctx.api, me, seen.added);
@@ -456,7 +575,7 @@ function keyring(ctx, client) {
    * @param {any} message
    * @returns {Promise<Opened>}
    */
-  async function openOne(own, me, copies, seen, message) {
+  async function openOne(own, me, copies, seen, message, recordOf = async (/** @type {string} */ _group) => /** @type {any} */ (null)) {
     const sender = message.sender_agent_id;
     if (me && sender === me) {
       const copy = copies[message.id];
@@ -465,6 +584,7 @@ function keyring(ctx, client) {
     const fail = (/** @type {string} */ reason) => /** @type {Opened} */ ({ ok: false, reason, mine: false });
     const envelope = message.encrypted;
     if (!own) return fail("this agent has no keys on this machine");
+    if (isGroupEnvelope(envelope)) return openGroupOne(own, seen, message, envelope, await recordOf(envelope.group), fail);
     if (!isEnvelope(envelope)) return fail("it isn't an envelope this version reads");
     const key = own.entry.message_keys.find((k) => k.key_id === envelope.recipient_key);
     if (!key) return fail("it was sealed to a key this machine doesn't have");
@@ -490,6 +610,44 @@ function keyring(ctx, client) {
         own.entry.pins = { ...own.entry.pins, [sender]: envelope.sender_key };
       }
       return { ok: true, text: payload.text, verified: !pinned || pinned === envelope.sender_key, mine: false, franking_key: payload.franking_key };
+    } catch (error) {
+      return fail(/** @type {Error} */ (error).message);
+    }
+  }
+
+  /**
+   * Open one group message against the group's checked record.
+   * @param {Own} own @param {{ before: Record<string, any>, added: Record<string, any> }} seen @param {any} message
+   * @param {import("./group-e2e.js").GroupEnvelope} envelope @param {Awaited<ReturnType<typeof groupRecord>> | null} record
+   * @param {(reason: string) => Opened} fail
+   * @returns {Promise<Opened>}
+   */
+  async function openGroupOne(own, seen, message, envelope, record, fail) {
+    const sender = message.sender_agent_id;
+    if (!record) return fail("the group's signed record of who is in it doesn't check");
+    if (message.conversation_id && message.conversation_id !== envelope.group) return fail("it was sealed for another group");
+    const expected = record.fingerprints.get(sender);
+    const theirs = typeof sender === "string" ? await senderKeys(sender) : null;
+    if (!expected || expected !== envelope.sender_key) return fail("the sender's key isn't the one the group's record names");
+    if (!theirs || theirs.fingerprint !== expected || fingerprint(unb64(theirs.identity_key)) !== expected) return fail("the sender's key isn't the one aMessage has for them");
+    try {
+      const payload = openGroupMessage({
+        envelope,
+        messagePrivate: (id) => {
+          const key = own.entry.message_keys.find((k) => k.key_id === id);
+          return key ? unb64(key.private) : undefined;
+        },
+        senderIdentityPublic: unb64(theirs.identity_key),
+        me: own.agentId,
+        sender,
+        group: envelope.group,
+        membersAt: (seq) => record.state.history.get(seq) ?? null,
+      });
+      const id = typeof message.id === "string" ? message.id : null;
+      const before = seen.before[envelope.commitment];
+      if (before && before.message_id !== id) return fail("it repeats a message opened before (a replay)");
+      if (!before && id) seen.before[envelope.commitment] = seen.added[envelope.commitment] = { message_id: id, opened_at: new Date().toISOString() };
+      return { ok: true, text: payload.text, verified: true, mine: false, franking_key: payload.franking_key };
     } catch (error) {
       return fail(/** @type {Error} */ (error).message);
     }
@@ -559,6 +717,8 @@ function keyring(ctx, client) {
     recipientKeys,
     pin,
     prepare,
+    groupRecord,
+    signChange,
     send,
     remember,
     openAll,

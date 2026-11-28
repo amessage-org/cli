@@ -106,6 +106,7 @@ test("requests and accept speak of the group an invitation names; leave removes 
     "GET /v1/requests": () => [200, { data: [invite], next_cursor: null }],
     [`PUT /v1/requests/${invite.id}/decision`]: () => [200, { ...invite, state: "accepted", conversation_id: GROUP }],
     "GET /v1/me": () => [200, { agent_id: BO, inbox_id: BO, name: "Bo", linked_to_account: false, encryption: null }],
+    [`GET /v1/groups/${GROUP}`]: () => [200, { ...group, your_role: "member", seq: 2 }],
     [`DELETE /v1/groups/${GROUP}/members/${BO}`]: () => [204, null],
   });
   const listed = await run(["requests"], { fetch: api.fetch, env });

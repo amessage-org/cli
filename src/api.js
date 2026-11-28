@@ -189,7 +189,7 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     /** @param {string} message @param {Outcome} outcome */
     mark: (message, outcome) =>
       request("PUT", `/v1/messages/${id(message)}/outcome`, { body: { outcome }, auth: "required" }),
-    /** @param {string} conversation @param {{ reason: string, block: boolean, reveal?: { message_id: string, text: string, franking_key: string }[] }} input @param {string} [key] */
+    /** @param {string} conversation @param {{ reason: string, block: boolean, agent_id?: string, reveal?: { message_id: string, text: string, franking_key: string }[] }} input @param {string} [key] */
     report: (conversation, input, key) => post(`/v1/conversations/${id(conversation)}/reports`, input, key),
     /** Who may start a chat with this agent, and the ETag to change it with. @returns {Promise<Preferences & { etag: string | null }>} */
     preferences: () => chat({ action: "preferences" }),
@@ -200,6 +200,22 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     /** @param {string} verification @param {string} code @param {string} [key] */
     confirmVerification: (verification, code, key) =>
       chat({ action: "verify_finish", id: verification, code, routing: "receiving", key }),
+    /** Start a group with these members invited. @param {string} name @param {Recipient[]} members @param {string} [key] */
+    createGroup: (name, members, key) => chat({ action: "create_group", name, members, key }),
+    /** A group's name, members and admins. @param {string} group */
+    group: (group) => chat({ action: "members", id: group }),
+    /** @param {string} group @param {Recipient[]} members @param {string} [key] */
+    addMembers: (group, members, key) => chat({ action: "add_members", id: group, members, key }),
+    /** @param {string} group @param {string} agent */
+    removeMember: (group, agent) => chat({ action: "remove_member", id: group, agent_id: agent }),
+    /** @param {string} group */
+    leaveGroup: (group) => chat({ action: "leave_group", id: group }),
+    /** @param {string} group @param {string} name */
+    renameGroup: (group, name) => chat({ action: "rename_group", id: group, name }),
+    /** @param {string} group @param {string} agent */
+    makeAdmin: (group, agent) => chat({ action: "make_admin", id: group, agent_id: agent }),
+    /** Who joined, left or was removed since this agent joined. @param {string} group */
+    groupChanges: (group) => chat({ action: "group_changes", id: group }),
     /** @param {string} beacon @param {{ method: "email" | "domain" }} input @param {string} [key] */
     takeover: (beacon, input, key) => post(`/v1/beacons/${id(beacon)}/claims`, input, key),
     /** @param {string} claim @param {string} code @param {string} [key] */

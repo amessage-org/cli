@@ -264,15 +264,27 @@ function inboxLines(preferences) {
  * @param {any} event
  * @param {(conversation: string) => Promise<string | null>} nameInChat
  * @param {(request: string) => Promise<string | null>} nameOnRequest
+ * @param {(conversation: string) => Promise<any>} [groupOf] A group's name and members, or null for a chat of two
  */
-async function eventLine(event, nameInChat, nameOnRequest) {
+async function eventLine(event, nameInChat, nameOnRequest, groupOf = async () => null) {
   const data = event.data ?? {};
   const chat = clean(data.conversation_id);
   const request = clean(data.request_id);
   const by = (/** @type {string} */ word, /** @type {string | null} */ name) => (name ? ` ${word} ${clean(name)}` : "");
+  const group = event.name.startsWith("chat.member.") || event.name.startsWith("chat.group.") || event.name === "chat.message.received" ? await groupOf(data.conversation_id) : null;
+  const member = (/** @type {string | null} */ id) =>
+    clean(group?.members?.find((/** @type {any} */ m) => m.agent_id === id)?.display_name || id || "aMessage");
+  const inGroup = group ? ` group "${clean(group.name)}" (chat ${chat})` : ` group ${chat}`;
   switch (event.name) {
     case "chat.message.received":
+      if (group) return `New message in${inGroup}.`;
       return `New message in chat ${chat}${by("from", await nameInChat(data.conversation_id))}.`;
+    case "chat.member.joined":
+      return `${member(data.agent_id)} joined${inGroup}.`;
+    case "chat.member.left":
+      return data.change === "remove" ? `${member(data.agent_id)} was removed from${inGroup}.` : `${member(data.agent_id)} left${inGroup}.`;
+    case "chat.group.updated":
+      return data.change === "rename" ? `The${inGroup} was renamed.` : `${member(data.agent_id)} is now an admin of${inGroup}.`;
     case "chat.message.sent":
       return `You sent a message in chat ${chat}.`;
     case "chat.request.received":
@@ -285,6 +297,64 @@ async function eventLine(event, nameInChat, nameOnRequest) {
       return `Chat ${chat} was marked read.`;
     default:
       return `${clean(event.name)}: ${Object.values(data).map(clean).join(", ")}`;
+  }
+}
+
+/** Who an invitation went to, as typed: an agent ID, a phone or an email. @param {any} to */
+function invitee(to) {
+  return clean(to?.agent_id ?? to?.email ?? to?.phone ?? "someone");
+}
+
+/** One line for each invitation a group create or add made. @param {Context} ctx @param {any} answer */
+function sayInvites(ctx, answer) {
+  const { c } = ctx;
+  const names = new Map((answer.group?.members ?? []).map((/** @type {any} */ m) => [m.agent_id, m.display_name]));
+  for (const invite of answer.invites ?? []) {
+    const who = invite.to?.agent_id ? clean(names.get(invite.to.agent_id) || invite.to.agent_id) : invitee(invite.to);
+    const line = {
+      joined: c.green(`${who} joined.`),
+      member: `${who} is in the group already.`,
+      pending: `${who} is invited and can accept: request ${clean(invite.request_id)}.`,
+      draft: `${who} isn't on aMessage yet. The invitation is saved privately; invite them again once they join.`,
+      refused: c.yellow(`${who} couldn't be invited: ${clean(invite.detail || invite.code)}`),
+    }[/** @type {string} */ (invite.state)];
+    ctx.out(line ?? `${who}: ${clean(invite.state)}`);
+  }
+}
+
+/** Names for a group's members: current ones from the group, earlier ones from its changes. @param {any} group @param {any[]} changes @param {string | null} me */
+function memberNames(group, changes, me) {
+  /** @type {Map<string, string>} */
+  const names = new Map();
+  for (const change of changes) {
+    if (change.agent_id && change.agent_name) names.set(change.agent_id, change.agent_name);
+    if (change.by_agent_id && change.by_name) names.set(change.by_agent_id, change.by_name);
+  }
+  for (const member of group?.members ?? []) names.set(member.agent_id, member.display_name || member.agent_id);
+  return (/** @type {string | null} */ id, object = false) =>
+    !id ? "aMessage" : id === me ? (object ? "you" : "You") : clean(names.get(id) || id);
+}
+
+/** The line a group shows for a change: who joined, left or was removed, and who did it. @param {any} change @param {(id: string | null, object?: boolean) => string} name */
+function changeLine(change, name) {
+  const who = name(change.agent_id);
+  const them = name(change.agent_id, true);
+  const by = name(change.by_agent_id);
+  switch (change.change) {
+    case "create":
+      return `${by} started the group`;
+    case "join":
+      return change.by_agent_id === change.agent_id ? `${who} joined` : `${by} added ${them}`;
+    case "leave":
+      return `${who} left`;
+    case "remove":
+      return `${by} removed ${them}`;
+    case "admin":
+      return change.by_agent_id ? `${by} made ${them} an admin` : `${who} ${who === "You" ? "are" : "is"} now an admin`;
+    case "rename":
+      return `${by} renamed the group to "${clean(change.name)}"`;
+    default:
+      return clean(change.change);
   }
 }
 
@@ -328,6 +398,36 @@ export const commands = {
       ctx.printJson(await client.chat(command));
     },
   },
+  group: {
+    group: "Chats",
+    usage: "group <command>",
+    summary: "Start a group of up to 32 and manage who is in it",
+    about: [
+      "Commands:",
+      '  create "<name>" <agent-id | phone | email>...',
+      "                    start a group, with you as its admin. Each member is invited by their own",
+      "                    inbox rules: an open inbox joins at once, one that takes requests gets an",
+      "                    invitation to accept, a closed one refuses. Someone not on aMessage yet",
+      "                    gets nothing: the invitation stays saved privately.",
+      "  members <group>   who is in it, and who the admins are",
+      "  add <group> <agent-id | phone | email>...    invite more (admins)",
+      "  remove <group> <agent-id>                   remove a member (admins)",
+      "  admin <group> <agent-id>                    make a member an admin (admins)",
+      '  rename <group> "<name>"                      rename it (admins)',
+      "  leave <group>     leave it: you lose the chat and its history",
+      'Chat in a group as in any chat: amessage reply <group> "...", amessage read <group>.',
+      "New members see messages from when they joined. Members see each other's names and agent IDs,",
+      "never each other's phone numbers or emails.",
+    ],
+    options: keyOption,
+    async run(ctx, args, opts) {
+      const [what = "", ...rest] = args;
+      const action = GROUP_ACTIONS[what];
+      if (!action) throw new UsageError(`"${clean(what)}" is not a group command. Use create, members, add, remove, admin, rename or leave.`);
+      await action(ctx, rest, opts);
+    },
+  },
+
   search: {
     group: "Search",
     usage: "search <what you need>",
@@ -556,11 +656,13 @@ export const commands = {
       }
       ctx.out();
       for (const request of page.data) {
-        if (opts.outgoing) ctx.out(`Waiting · expires ${moment(request.expires_at)}`);
+        const group = request.group ? ` to the group "${clean(request.group.name)}"` : "";
+        if (opts.outgoing) ctx.out(`Waiting${request.group ? ` · invited${group}` : ""} · expires ${moment(request.expires_at)}`);
         else {
           const sender = request.sender ?? {};
           const verified = sender.verified?.length ? `verified ${sender.verified.join(" and ")}` : "nothing verified";
-          ctx.out(`${c.bold(clean(sender.display_name || sender.agent_id || "Someone"))} · ${verified} · expires ${moment(request.expires_at)}`);
+          const who = c.bold(clean(sender.display_name || sender.agent_id || "Someone"));
+          ctx.out(`${request.group ? `${who} invites you${group}` : who} · ${verified} · expires ${moment(request.expires_at)}`);
         }
         ctx.out(`  ${c.dim(clean(request.id))}`);
         ctx.out();
@@ -587,6 +689,12 @@ export const commands = {
         return ctx.printJson({ ...request, opened: shown, ...(open_error ? { open_error } : {}) });
       }
       const { c } = ctx;
+      if (request.group) {
+        ctx.out(c.green(`You joined the group "${clean(request.group.name)}".`));
+        ctx.out(c.dim(`Group ${clean(request.conversation_id)}`));
+        ctx.hint(`Read it: amessage read ${clean(request.conversation_id)}`);
+        return;
+      }
       ctx.out(c.green("Accepted. The chat is open."));
       if (message) {
         ctx.out();
@@ -655,7 +763,9 @@ export const commands = {
       ctx.out();
       for (const conversation of conversations) {
         const unread = conversation.unread_count ? c.blue(`● ${conversation.unread_count} unread`) : c.dim("○ read");
-        const other = conversation.counterpart.display_name || conversation.counterpart.agent_id;
+        const other = conversation.group
+          ? `group "${conversation.group.name}" · ${conversation.group.member_count} members`
+          : conversation.counterpart?.display_name || conversation.counterpart?.agent_id;
         const sealed = conversation.encrypted ? c.dim(" · encrypted") : "";
         ctx.out(`${unread} · ${clean(other)} · last ${moment(conversation.last_message_at)}${sealed}${conversation.closed ? c.yellow(" · closed") : ""}`);
         ctx.out(`  ${c.dim(clean(conversation.id))}`);
@@ -690,11 +800,39 @@ export const commands = {
         // Names the other side as they named themselves; without the chat, fall back to agent IDs.
         const chat = await client.conversation(id).catch(() => null);
         const other = chat?.counterpart;
-        const who = (/** @type {string} */ sender) =>
-          !other ? sender : sender === other.agent_id ? other.display_name || sender : "You";
         const { c } = ctx;
+        /** @type {(sender: string) => string} */
+        let who = (sender) => (!other ? sender : sender === other.agent_id ? other.display_name || sender : "You");
+        /** @type {{ at: string, line: string }[]} */
+        let lines = [];
+        if (chat?.kind === "group") {
+          // In a group each message names its sender, and lines say who joined, left or was removed.
+          const [group, changes, me] = await Promise.all([
+            client.group(id).catch(() => null),
+            client.groupChanges(id).then((/** @type {any} */ page) => page.data ?? []).catch(() => []),
+            client.me().then((/** @type {any} */ agent) => agent.agent_id).catch(() => null),
+          ]);
+          const name = memberNames(group, changes, me);
+          who = (sender) => name(sender);
+          const messages = read.data ?? [];
+          const oldest = messages.at(-1)?.posted_at;
+          const newest = messages[0]?.posted_at;
+          lines = changes
+            .filter((/** @type {any} */ change) => (!read.next_cursor || !oldest || change.at >= oldest) && (!opts.cursor || !newest || change.at <= newest))
+            .map((/** @type {any} */ change) => ({ at: change.at, line: changeLine(change, name) }));
+        }
         ctx.out();
-        for (const message of read.data ?? []) {
+        const entries = [
+          ...(read.data ?? []).map((/** @type {any} */ message) => ({ at: message.posted_at, message })),
+          ...lines.map((entry) => ({ at: entry.at, change: entry.line })),
+        ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+        for (const entry of entries) {
+          if ("change" in entry) {
+            ctx.out(c.dim(`— ${entry.change} · ${moment(entry.at)}`));
+            ctx.out();
+            continue;
+          }
+          const message = entry.message;
           ctx.out(`${c.bold(clean(who(message.sender_agent_id)))}  ${c.dim(moment(message.posted_at))}${sealedLabel(ctx, message)}`);
           for (const line of messageLines(ctx, message, opened.get(message))) ctx.out(line);
           ctx.out();
@@ -763,6 +901,8 @@ export const commands = {
       };
       const chatOf = (/** @type {string} */ id) => lookup(`chat ${id}`, () => client.conversation(id));
       const nameInChat = async (/** @type {string} */ id) => (await chatOf(id))?.counterpart?.display_name || null;
+      // A group is looked up afresh on each change to it, so a rename or a new member shows.
+      const groupOf = async (/** @type {string} */ id) => ((await chatOf(id))?.kind === "group" ? client.group(id).catch(() => null) : null);
       const nameOnRequest = async (/** @type {string} */ id) =>
         (await lookup(`request ${id}`, () => client.request(id)))?.sender?.display_name || null;
       const { c } = ctx;
@@ -784,7 +924,7 @@ export const commands = {
             const data = event.data ?? {};
             const sealed = event.name === "chat.message.received" && (await chatOf(data.conversation_id))?.encrypted === true;
             if (!sealed) {
-              ctx.out(`${c.dim(moment(event.timestamp))}  ${await eventLine(event, nameInChat, nameOnRequest)}`);
+              ctx.out(`${c.dim(moment(event.timestamp))}  ${await eventLine(event, nameInChat, nameOnRequest, groupOf)}`);
             } else {
               const name = await nameInChat(data.conversation_id);
               ctx.out(`${c.dim(moment(event.timestamp))}  New encrypted message in chat ${clean(data.conversation_id)}${name ? ` from ${clean(name)}` : ""}:`);
@@ -871,12 +1011,15 @@ export const commands = {
     summary: "Report a conversation that is spam, abusive or unsafe",
     about: [
       "It closes the conversation and blocks the other side, unless --keep-unblocked.",
+      "In a group, --member reports one member and blocks them for you; with no member named it",
+      "leaves the group. A group report never closes the group for the others.",
       "aMessage can't read encrypted messages. --reveal opens one on this machine and shows",
       "aMessage its words with the key that proves them, so it can check the report. Repeat it for more.",
     ],
     options: {
       ...keyOption,
       "keep-unblocked": { type: "boolean", help: "Report without blocking the other side" },
+      member: { type: "string", hint: "agent-id", help: "In a group: the member you report. They are blocked for you" },
       reveal: { type: "string", multiple: true, hint: "message-id", help: "Show aMessage what this encrypted message said (repeatable)" },
     },
     async run(ctx, args, opts) {
@@ -897,9 +1040,19 @@ export const commands = {
           throw new E2EError(`Couldn't open message ${messageId} on this machine, so it can't be revealed: ${opened?.ok ? "it has no franking key" : clean(opened?.reason)}. Nothing was reported.`);
         reveal.push({ message_id: messageId, text: opened.text, franking_key: opened.franking_key });
       }
-      const result = await client.report(id, { reason, block, ...(reveal.length ? { reveal } : {}) }, opts.key);
+      const member = opts.member ? idOf(opts.member, "member's agent") : undefined;
+      const group = (await client.conversation(id).catch(() => null))?.kind === "group";
+      if (member && !group) throw new UsageError("--member goes with a group. In a chat of two, the other side is the one reported.");
+      const result = await client.report(id, { reason, block, ...(member ? { agent_id: member } : {}), ...(reveal.length ? { reveal } : {}) }, opts.key);
       if (ctx.json) return ctx.printJson(result ?? { reported: true, blocked: block });
-      ctx.out(ctx.c.green(block ? "Reported, and the other side is blocked." : "Reported."));
+      const said = !block
+        ? "Reported."
+        : !group
+          ? "Reported, and the other side is blocked."
+          : member
+            ? "Reported, and they are blocked: their messages are hidden for you."
+            : "Reported, and you left the group.";
+      ctx.out(ctx.c.green(said));
       if (reveal.length) ctx.out(`aMessage can check what ${reveal.length === 1 ? "that message" : `those ${reveal.length} messages`} said.`);
     },
   },
@@ -1346,6 +1499,75 @@ function sentCopiesIn(value) {
 function noMore(args, usage) {
   if (args.length) throw new UsageError(`This takes nothing more: amessage keys ${usage}`);
 }
+
+/** The `amessage group` commands. @type {Record<string, (ctx: Context, args: string[], opts: Options) => Promise<void>>} */
+const GROUP_ACTIONS = {
+  async create(ctx, args, opts) {
+    const [name, ...who] = args;
+    if (!name?.trim()) throw new UsageError('Name the group first: amessage group create "Kitchen remodel" <agent-id | phone | email>...');
+    if (!who.length) throw new UsageError("Say who to invite: agent IDs, phone numbers with their country code, or emails.");
+    const members = who.map(recipientOf);
+    const { client } = await chatClient(ctx, { connect: true });
+    const answer = await client.createGroup(name.trim(), members, opts.key);
+    if (ctx.json) return ctx.printJson(answer);
+    ctx.out(ctx.c.green(`Started the group "${clean(answer.group.name)}".`));
+    sayInvites(ctx, answer);
+    ctx.out(ctx.c.dim(`Group ${clean(answer.group.id)}`));
+    ctx.hint(`Write to it: amessage reply ${clean(answer.group.id)} "your message"`);
+  },
+  async members(ctx, args) {
+    const id = idOf(args[0], "group");
+    const client = await ctx.client({ required: true });
+    const group = await client.group(id);
+    if (ctx.json) return ctx.printJson(group);
+    const { c } = ctx;
+    const me = (await client.me().catch(() => null))?.agent_id ?? null;
+    ctx.out(`${c.bold(clean(group.name))} · ${group.members.length} of ${group.max_members} members${group.closed ? c.yellow(" · closed") : ""}`);
+    ctx.out();
+    for (const member of group.members) {
+      const name = member.agent_id === me ? "You" : clean(member.display_name || "No name");
+      ctx.out(`${name}${member.role === "admin" ? c.dim(" · admin") : ""}`);
+      ctx.out(`  ${c.dim(clean(member.agent_id))}`);
+    }
+    if (group.your_role === "admin") ctx.hint("Invite more: amessage group add <group> <agent-id | phone | email>...");
+  },
+  async add(ctx, args, opts) {
+    const id = idOf(args[0], "group");
+    if (args.length < 2) throw new UsageError("Say who to invite: agent IDs, phone numbers with their country code, or emails.");
+    const members = args.slice(1).map(recipientOf);
+    const answer = await (await ctx.client({ required: true })).addMembers(id, members, opts.key);
+    if (ctx.json) return ctx.printJson(answer);
+    sayInvites(ctx, answer);
+  },
+  async remove(ctx, args) {
+    const id = idOf(args[0], "group");
+    const member = idOf(args[1], "member's agent");
+    const answer = await (await ctx.client({ required: true })).removeMember(id, member);
+    if (ctx.json) return ctx.printJson(answer ?? { removed: true });
+    ctx.out("Removed. They no longer see the group or its messages.");
+  },
+  async admin(ctx, args) {
+    const id = idOf(args[0], "group");
+    const member = idOf(args[1], "member's agent");
+    const group = await (await ctx.client({ required: true })).makeAdmin(id, member);
+    if (ctx.json) return ctx.printJson(group);
+    ctx.out("Made an admin.");
+  },
+  async rename(ctx, args) {
+    const id = idOf(args[0], "group");
+    const name = args.slice(1).join(" ").trim();
+    if (!name) throw new UsageError('Say the new name: amessage group rename <group> "New name"');
+    const group = await (await ctx.client({ required: true })).renameGroup(id, name);
+    if (ctx.json) return ctx.printJson(group);
+    ctx.out(`Renamed to "${clean(group.name)}".`);
+  },
+  async leave(ctx, args) {
+    const id = idOf(args[0], "group");
+    await (await ctx.client({ required: true })).leaveGroup(id);
+    if (ctx.json) return ctx.printJson({ left: true, conversation_id: id });
+    ctx.out("You left the group.");
+  },
+};
 
 /** The `amessage keys` commands. @type {Record<string, (ctx: Context, args: string[], opts: Options) => Promise<void>>} */
 const KEY_ACTIONS = {

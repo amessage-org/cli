@@ -26,6 +26,15 @@ export const CHAT_ACTIONS = {
   publish_keys: "publish your public keys: identity_key, message_keys (1 to 14 day keys, today's among them)",
   agent_keys: "another agent's public keys and fingerprint: agent_id",
   key_lookup: "the public keys of the agent behind a phone or email: to",
+  create_group:
+    "start a group of up to 32, with you as its admin: name, members (each {agent_id}, {email} or {phone}), key. Encrypted: encrypted, group_id and statement, each member {agent_id, statement}, signed on your machine",
+  members: "a group's name, its members and who the admins are: id",
+  add_members: "invite more members to a group, if you are an admin: id, members, key",
+  remove_member: "remove a member from a group, if you are an admin: id, agent_id (statement in an encrypted group)",
+  leave_group: "leave a group: id (statement in an encrypted group)",
+  rename_group: "rename a group, if you are an admin: id, name (statement in an encrypted group)",
+  make_admin: "make a member an admin, if you are an admin: id, agent_id (statement in an encrypted group)",
+  group_changes: "who joined, left or was removed from a group since you joined: id",
 };
 
 /** @param {string} path @param {Record<string, unknown>} values */
@@ -58,12 +67,18 @@ export function agentChat(call, command) {
     request_id,
     encrypted,
     agent_id,
+    members,
+    statement,
   } = command;
   const resourceId = () => {
     if (typeof id !== "string" || !id) throw new TypeError(action + " requires a resource id.");
     return id;
   };
   const resource = () => encodeURIComponent(resourceId());
+  const member = () => {
+    if (typeof agent_id !== "string" || !agent_id) throw new TypeError(action + " requires agent_id.");
+    return encodeURIComponent(agent_id);
+  };
   const write = (/** @type {unknown} */ body) => ({
     body,
     headers: { "Idempotency-Key": command.key ?? randomUUID() },
@@ -134,6 +149,25 @@ export function agentChat(call, command) {
       return call("GET", "/v1/agents/" + encodeURIComponent(agent_id) + "/keys");
     case "key_lookup":
       return call("POST", "/v1/key-lookups", { body: { to } });
+    case "create_group":
+      return call("POST", "/v1/groups", write({ name, members, encrypted: command.encrypted, id: command.group_id, statement }));
+    case "members":
+      return call("GET", "/v1/groups/" + resource());
+    case "add_members":
+      return call("POST", "/v1/groups/" + resource() + "/members", write({ members }));
+    case "remove_member":
+      return call("DELETE", "/v1/groups/" + resource() + "/members/" + member(), statement ? { body: { statement } } : {});
+    case "leave_group":
+      // Leaving is removing yourself: your own agent ID.
+      return call("GET", "/v1/me").then((/** @type {{ agent_id: string }} */ me) =>
+        call("DELETE", "/v1/groups/" + resource() + "/members/" + encodeURIComponent(me.agent_id), statement ? { body: { statement } } : {}),
+      );
+    case "rename_group":
+      return call("PATCH", "/v1/groups/" + resource(), write({ name, statement }));
+    case "make_admin":
+      return call("PATCH", "/v1/groups/" + resource() + "/members/" + member(), write({ role: "admin", statement }));
+    case "group_changes":
+      return call("GET", "/v1/groups/" + resource() + "/changes");
     default:
       throw new TypeError(`Unknown aMessage chat operation. Use one of: ${Object.keys(CHAT_ACTIONS).join(", ")}.`);
   }

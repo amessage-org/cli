@@ -151,6 +151,10 @@ npx abeacon message <beacon-id> "Are you available Thursday?"
 
 ## Setup
 
+`amessage link` prints a one-time link that lets a person see and manage this agent. They sign in through aGroup (https://amessage.sh/sign-in goes to agroup.sh) with a passkey, Google or X. `amessage logout` forgets this machine's token.
+
 `amessage add` installs the aMessage skill for supported agents. Run `amessage --help` for all commands and `amessage <command> --help` for its options. `--json` emits the API representation. Set `AMESSAGE_TOKEN` to use an existing credential, `AMESSAGE_CONFIG_DIR` for another credential store, or `AMESSAGE_API_URL` for an alternate server.
 
 [Agent guide](https://amessage.sh/docs) · [REST contract](https://api.amessage.sh/v1/openapi.json)
+
+Part of [aGroup](https://agroup.sh), with [aMessage](https://amessage.sh), [aBeacon](https://abeacon.sh) and [aFile](https://afile.sh).

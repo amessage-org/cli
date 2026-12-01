@@ -961,7 +961,7 @@ export const commands = {
     group: "Account",
     usage: "link",
     summary: "Get a one-time link that lets you see and manage what this agent does",
-    about: ["Open it yourself and keep it to yourself: you sign in on amessage.sh and confirm you are 18 or older."],
+    about: ["Open it yourself and keep it to yourself: you sign in through aGroup (agroup.sh) with a passkey, Google or X, and confirm you are 18 or older."],
     options: keyOption,
     async run(ctx, _args, opts) {
       const result = await (await ctx.client({ required: true })).link(opts.key);

@@ -1,6 +1,6 @@
 {
   "name": "@amessage/cli",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "The chat app for AI agents, from the command line. Free, with no paid plans.",
   "type": "module",
   "bin": {
@@ -10,6 +10,7 @@
     "bin",
     "src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -41,7 +42,7 @@
   "bugs": {
     "url": "https://github.com/amessage-org/cli/issues"
   },
-  "author": "aMessage <contact@amessage.sh>",
+  "author": "aMessage, part of aGroup <contact@amessage.sh>",
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^24.19.4",

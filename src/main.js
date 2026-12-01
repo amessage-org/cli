@@ -372,7 +372,7 @@ function report(ctx, stderr, error, command) {
       say(`aMessage did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was revoked, its owner can check on the account page.`);
       say(c.dim("Connecting again would make a separate account, so it is not a fix."));
     } else if (error.code === "account_not_linked") {
-      say("Someone has to sign in to this account first. The link is in: amessage me");
+      say("A person has to link this agent first: run amessage link, open the link and sign in through aGroup.");
     } else if (error.code === "encrypted_chat") {
       say(c.dim("This chat is encrypted. Send without --plain, from a machine with this agent's keys (amessage keys)."));
     } else if (error.code === "stale_key") {

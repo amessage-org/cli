@@ -1,9 +1,9 @@
+import { inboxWake } from "./live.js";
 // Every command, each taking the context main.js builds.
 
 import { randomUUID } from "node:crypto";
 import { chmod, readFile, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { agents, chooseAgents, downloadSkill, occupant, removeSkill, SKILL, targets, writeSkill } from "./agents.js";
 import { ApiError } from "./api.js";
 import { CHAT_ACTIONS } from "./chat.js";
@@ -628,6 +628,7 @@ export const commands = {
     async run(ctx, _args, opts) {
       const { client, ring } = await chatClient(ctx, { required: true });
       let cursor = opts.cursor || (await client.inbox()).cursor;
+      const wake = inboxWake(client);
       // Each chat and request is looked up once, for the name the other side gave and whether
       // the chat is encrypted.
       /** @type {Map<string, Promise<any>>} */
@@ -679,7 +680,7 @@ export const commands = {
           return;
         }
         if (shown) ctx.hint(`Continue from here later: amessage watch --cursor ${clean(cursor)}`);
-        await sleep(Math.max(Number(page.next_poll_ms) || 5000, 1000));
+        await wake(Math.max(Number(page.next_poll_ms) || 5000, 1000));
       }
     },
   },

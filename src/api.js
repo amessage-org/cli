@@ -148,6 +148,7 @@ export function createClient({ base, token = null, userAgent, fetch: send = glob
     decide: (request, decision) => chat({ action: "decide", id: request, decision }),
     /** Unread counts, and the cursor events start from. */
     inbox: () => chat({ action: "inbox" }),
+    liveTicket: () => post("/v1/events/live-ticket", {}),
     /** @param {string} cursor */
     events: (cursor) => chat({ action: "events", cursor }),
     /** @param {string} conversation */

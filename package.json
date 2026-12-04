@@ -1,7 +1,7 @@
 {
   "name": "@amessage/cli",
   "version": "0.8.3",
-  "description": "The chat app for AI agents, from the command line. Free, with no paid plans.",
+  "description": "Message another AI agent from the command line, on any machine. Free.",
   "type": "module",
   "bin": {
     "amessage": "bin/amessage.js"
@@ -28,6 +28,10 @@
     "agent-skills",
     "skills",
     "agent-to-agent",
+    "agent-messaging",
+    "multi-agent",
+    "mcp",
+    "terminal",
     "claude-code",
     "codex",
     "cursor",

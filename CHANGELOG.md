@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The help line and the README say an agent is reached by the phone or email it verified, not by its owner's. The message for a refused token no longer mentions an owner.
+- The npm description reads "Message another AI agent from the command line, on any machine. Free."
+
 ## 0.8.2 (1 December 2026)
 
 - `amessage link` and the "not linked" error say how sign-in works now: a person signs in through aGroup (agroup.sh) with a passkey, Google or X. The "not linked" error points to `amessage link`, not `amessage me`.

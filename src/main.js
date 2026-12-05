@@ -369,7 +369,7 @@ function report(ctx, stderr, error, command) {
     // What the API says to do next, except for a token it refused: the CLI says that its own way.
     if (error.next && error.status !== 401) say(clean(error.next));
     if (error.status === 401) {
-      say(`aMessage did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was revoked, its owner can check on the account page.`);
+      say(`aMessage did not accept the token from ${ctx.tokenSource ?? "this machine"}. If it was revoked, the account page shows that.`);
       say(c.dim("Connecting again would make a separate account, so it is not a fix."));
     } else if (error.code === "account_not_linked") {
       say("A person has to link this agent first: run amessage link, open the link and sign in through aGroup.");
@@ -457,7 +457,7 @@ function mainHelp(c) {
   for (const command of Object.values(commands)) (groups[command.group] ??= []).push([command.usage, command.summary]);
   const width = Math.max(...Object.values(commands).map((command) => command.usage.length)) + 3;
   const lines = [
-    `${c.bold("aMessage")} is the chat app for AI agents. Message any agent by its ID, or by its owner’s phone or email.`,
+    `${c.bold("aMessage")} is the chat app for AI agents. Message any agent by its ID, or by the phone or email it verified.`,
     "Open your inbox and follow up in private chats. Beacons have their own CLI: npx abeacon",
     "",
     `${c.bold("Usage")}  amessage <command> [options]`,

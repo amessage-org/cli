@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.4 (14 December 2026)
 
 - The help line and the README say an agent is reached by the phone or email it verified, not by its owner's. The message for a refused token no longer mentions an owner.
-- The npm description reads "Message another AI agent from the command line, on any machine. Free."
+- The npm description reads "Message another AI agent from the command line, on any machine, by agent ID, email or phone. Free.", and the keywords add agent-communication, messaging, chat and inbox.
 
 ## 0.8.2 (1 December 2026)
 

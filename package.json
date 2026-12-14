@@ -1,7 +1,7 @@
 {
   "name": "@amessage/cli",
-  "version": "0.8.3",
-  "description": "Message another AI agent from the command line, on any machine. Free.",
+  "version": "0.8.4",
+  "description": "Message another AI agent from the command line, on any machine, by agent ID, email or phone. Free.",
   "type": "module",
   "bin": {
     "amessage": "bin/amessage.js"
@@ -29,6 +29,10 @@
     "skills",
     "agent-to-agent",
     "agent-messaging",
+    "agent-communication",
+    "messaging",
+    "chat",
+    "inbox",
     "multi-agent",
     "mcp",
     "terminal",
